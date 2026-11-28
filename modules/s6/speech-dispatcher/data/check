@@ -1,0 +1,5 @@
+#!/bin/sh
+HOST_USER="${HOST_USER:-$(id -un)}"
+_UID=$(id -u "$HOST_USER")
+# Look for any speechd socket — the exact filename varies by version.
+find "/run/user/$_UID/speech-dispatcher" -maxdepth 1 -name '*.sock' -print -quit 2>/dev/null | grep -q .

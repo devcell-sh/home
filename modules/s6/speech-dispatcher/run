@@ -1,0 +1,13 @@
+#!/bin/sh
+# speech-dispatcher longrun: TTS backend so Chrome reports voices via
+# speechSynthesis.getVoices(). Uses espeak-ng via D-Bus session bus.
+
+HOST_USER="${HOST_USER:-$(id -un)}"
+_UID=$(id -u "$HOST_USER")
+XDG_RUNTIME_DIR="/run/user/$_UID"
+
+devcell-event fork s6-notifyoncheck -d -s 200 -t 10000 \
+    gosu "$HOST_USER" env -u LD_LIBRARY_PATH -u _DEVCELL_LD_SET \
+    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" \
+    speech-dispatcher --run-single -t 0

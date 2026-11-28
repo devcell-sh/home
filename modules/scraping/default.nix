@@ -29,30 +29,24 @@ let
   pkgsX86 = if isAarch64 then import pkgs.path { system = "x86_64-linux"; } else null;
   chromiumX86 = if isAarch64 then pkgsX86.chromium else null;
   mesaX86 = if isAarch64 then pkgsX86.mesa else null;
+  chromiumNative = pkgs.chromium;
 
-  # Chromium browser from playwright-driver -- chromium only, no firefox/webkit/ffmpeg.
-  # patchright-core reads browsers.json for expected revision (e.g. 1234) but nixpkgs
-  # playwright-driver may ship a different revision (e.g. 1194). Bridge with symlinks.
+  creepjsFonts = pkgs.runCommandLocal "creepjs-fonts" {} ''
+    mkdir -p $out/share/fonts/truetype
+    cp ${pkgs.fetchurl {
+      url = "https://github.com/aosp-mirror/platform_frameworks_base/raw/master/data/fonts/DroidSansMono.ttf";
+      sha256 = "0qn88n5q4s42ybs79w1yibb6s7772mf0wcy0zsic8754mgys26fv";
+    }} $out/share/fonts/truetype/DroidSansMono.ttf
+  '';
+
+  # Minimal browser scaffold for patchright-core's Registry constructor.
+  # It reads browsers.json from its own package root (not here) and computes
+  # dir = PLAYWRIGHT_BROWSERS_PATH + "/chromium-" + revision.  When
+  # executablePath is set (we always set it), the dir is never validated.
+  # This stub satisfies the env var without pulling in real browser binaries.
   patchrightChromiumRevision = "1243";
-  baseBrowsers = pkgs.playwright-driver.browsers.override {
-    withFirefox = false;
-    withWebkit = false;
-    withFfmpeg = true;
-  };
-  browsers = pkgs.runCommandLocal "patchright-browsers" {} ''
-    mkdir -p $out
-    for entry in ${baseBrowsers}/*; do
-      ln -s "$(readlink "$entry")" "$out/$(basename "$entry")"
-    done
-    # Add symlinks for expected patchright revision if not already present
-    if [ ! -e "$out/chromium-${patchrightChromiumRevision}" ]; then
-      actual=$(ls -d ${baseBrowsers}/chromium-[0-9]* | head -1)
-      [ -n "$actual" ] && ln -s "$(readlink "$actual")" "$out/chromium-${patchrightChromiumRevision}"
-    fi
-    if [ ! -e "$out/chromium_headless_shell-${patchrightChromiumRevision}" ]; then
-      actual=$(ls -d ${baseBrowsers}/chromium_headless_shell-[0-9]* 2>/dev/null | head -1)
-      [ -n "$actual" ] && ln -s "$(readlink "$actual")" "$out/chromium_headless_shell-${patchrightChromiumRevision}"
-    fi
+  browsers = pkgs.runCommandLocal "patchright-browsers-stub" {} ''
+    mkdir -p $out/chromium-${patchrightChromiumRevision}
   '';
 
   # buildNpmPackage derivation for patchright MCP server
@@ -244,7 +238,7 @@ SHIMEOF
         # level, which applies to ALL execution contexts (main, isolated,
         # workers). The legacy platform string is derived from
         # userAgentMetadata.platform + .architecture.
-        ${pkgs.gnused}/bin/sed -i 's#acceptLanguage: options.locale,#acceptLanguage: options.locale, platform: (function(_m){return _m.platform==="macOS"?"MacIntel":_m.platform==="Windows"?"Win32":_m.platform==="Linux"?(_m.architecture==="arm"?"Linux aarch64":"Linux x86_64"):void 0})(Object.assign({},calculateUserAgentMetadata(options),options.userAgentMetadata||{})),#' "$CORE"
+        ${pkgs.gnused}/bin/sed -i 's#acceptLanguage: options.locale,#acceptLanguage: options.locale, platform: (function(_m){return _m.platform==="macOS"?"MacIntel":_m.platform==="Windows"?"Win32":_m.platform==="Linux"?(_m.architecture==="arm64"?"Linux aarch64":"Linux x86_64"):void 0})(Object.assign({},calculateUserAgentMetadata(options),options.userAgentMetadata||{})),#' "$CORE"
         if ${pkgs.gnugrep}/bin/grep -q 'platform: (function(_m)' "$CORE"; then
           echo "Patched coreBundle.js: _updateUserAgent injects navigator.platform CDP override (CELL-329)"
         else
@@ -272,10 +266,11 @@ SHIMEOF
     '';
   };
 
-  # Static LD_LIBRARY_PATH fallback for the patchright-mcp-cell wrapper.
-  # This wrapper is a nix derivation baked at eval time -- can't source files at runtime.
-  # All other contexts (s6 services, interactive shells) use the merged
-  # /opt/devcell/.nix-ld-libs/ directory via NIX_LD_LIBRARY_PATH.
+  # Static LD_LIBRARY_PATH for the patchright-mcp-cell wrapper (a nix derivation
+  # baked at eval time that can't source runtime paths). Set to exactly this list;
+  # never inherit LD_LIBRARY_PATH from the caller — other nix wrappers may inject
+  # libs from a different nixpkgs pin whose glibc doesn't match NIX_LD.
+  # The interactive chromium wrapper uses nix-ld (NIX_LD_LIBRARY_PATH) instead.
   runtimeLibs = with pkgs; [
     glib
     nspr
@@ -304,6 +299,7 @@ SHIMEOF
     pulseaudio    # PulseAudio client lib
     gcc.cc.lib    # libgomp (OpenMP runtime)
     gtk3          # GTK 3 -- needed by Electron/Chromium-based GUI apps
+    speechd       # speech-dispatcher client lib -- Chrome needs libspeechd.so.2 for TTS voices
   ];
   runtimeLibPath = pkgs.lib.makeLibraryPath runtimeLibs;
 
@@ -324,6 +320,7 @@ SHIMEOF
         "--disable-features=AudioServiceSandbox"
         "--autoplay-policy=no-user-gesture-required"
         "--disable-blink-features=AutomationControlled"
+        "--enable-speech-dispatcher"
         "--enable-unsafe-webgpu"
         "--enable-features=Vulkan"
       ] ++ extensionArgs;
@@ -555,7 +552,7 @@ SHIMEOF
       // 2026-09-03). Present a plausible hardware GPU consistent with the
       // Linux aarch64 identity instead: Mali via ANGLE-on-Vulkan, the shape
       // real Chrome reports on ARM SBCs/laptops.
-      const _isX86Stealth = window.__cellStealth && window.__cellStealth.arch !== 'arm';
+      const _isX86Stealth = window.__cellStealth && window.__cellStealth.arch !== 'arm64';
       const _wglVendor = _isX86Stealth ? 'Google Inc. (Intel)' : 'Google Inc. (ARM)';
       const _wglRenderer = _isX86Stealth
         ? 'ANGLE (Intel, Vulkan 1.3.0 (Intel(R) UHD Graphics 630 (0x00003E92)), Intel open-source Mesa driver)'
@@ -720,7 +717,7 @@ SHIMEOF
         (function() {
           if (typeof WebGLRenderingContext !== 'undefined') {
             // CELL-70: must match main-thread _wglVendor / _wglRenderer above.
-            var _isX86 = typeof __cellStealth !== 'undefined' && __cellStealth.arch !== 'arm';
+            var _isX86 = typeof __cellStealth !== 'undefined' && __cellStealth.arch !== 'arm64';
             var _wV = _isX86 ? 'Google Inc. (Intel)' : 'Google Inc. (ARM)';
             var _wR = _isX86
               ? 'ANGLE (Intel, Vulkan 1.3.0 (Intel(R) UHD Graphics 630 (0x00003E92)), Intel open-source Mesa driver)'
@@ -773,7 +770,7 @@ SHIMEOF
           // Workers inherit the real value, causing cross-context mismatch).
           if (typeof __cellStealth !== 'undefined') {
             var _wkPlatform = __cellStealth.platform === 'macOS' ? 'MacIntel'
-              : __cellStealth.arch === 'arm' ? 'Linux aarch64' : 'Linux x86_64';
+              : __cellStealth.arch === 'arm64' ? 'Linux aarch64' : 'Linux x86_64';
             if (typeof Navigator !== 'undefined' && Navigator.prototype) {
               Object.defineProperty(Navigator.prototype, 'platform', {
                 get: function() { return _wkPlatform; },
@@ -1574,9 +1571,16 @@ SHIMEOF
     wrapperScript = pkgs.writeShellScript "patchright-mcp-cell-inner" ''
       export PLAYWRIGHT_BROWSERS_PATH="${browsers}"
       export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-      export LD_LIBRARY_PATH="${runtimeLibPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-      # Mesa Lavapipe -- software Vulkan ICD for WebGL via ANGLE->Vulkan->lvp
-      export VK_ICD_FILENAMES="${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json"
+      export LD_LIBRARY_PATH="${runtimeLibPath}"
+      # Vulkan ICD: Venus (krunkit GPU) when available, else Lavapipe (software).
+      _vk_venus="${pkgs.mesa}/share/vulkan/icd.d/virtio_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json"
+      if [ -f /sys/class/dmi/id/product_name ] && grep -qi "libkrun" /sys/class/dmi/id/product_name 2>/dev/null && [ -f "$_vk_venus" ]; then
+        export VK_ICD_FILENAMES="$_vk_venus"
+      else
+        export VK_ICD_FILENAMES="${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json"
+      fi
+      # nixpkgs chromium: speech-dispatcher, H264 codecs, standard feature flags.
+      _CHROMIUM_NATIVE="${chromiumNative}/bin/chromium"
       ${lib.optionalString isAarch64 ''# x86_64 Chromium path (aarch64 only, runs via Rosetta)
       _CHROMIUM_X86="${chromiumX86}/bin/chromium"''}
 
@@ -1625,23 +1629,25 @@ SHIMEOF
       # and must run BEFORE the fingerprint overlay so cell login can override.
       _STEALTH_ARCH="''${DEVCELL_STEALTH_ARCH:-arm}"
       _STEALTH_PLATFORM="''${DEVCELL_STEALTH_PLATFORM:-Linux}"
-      _EXEC_PATH_OVERRIDE=""
+      # CDP architecture value: Chrome getHighEntropyValues() returns "arm64"
+      # on ARM Linux, not "arm". Map internal routing token for CDP/JS output.
+      _CDP_ARCH="$_STEALTH_ARCH"
+      [ "$_CDP_ARCH" = "arm" ] && _CDP_ARCH="arm64"
+      # Binary selection: always use nixpkgs chromium (has speech-dispatcher,
+      # H264 codecs, and standard feature flags). Override to x86 only when
+      # DEVCELL_STEALTH_ARCH requests it and Rosetta is available.
+      _EXEC_PATH_OVERRIDE="$_CHROMIUM_NATIVE"
+      ${lib.optionalString isAarch64 ''
       if [ -n "''${_CHROMIUM_X86:-}" ] && [ "$_STEALTH_ARCH" != "arm" ] && [ -x "$_CHROMIUM_X86" ]; then
         if timeout 10 "$_CHROMIUM_X86" --version >/dev/null 2>&1; then
           _EXEC_PATH_OVERRIDE="$_CHROMIUM_X86"
           export VK_ICD_FILENAMES="${mesaX86}/share/vulkan/icd.d/lvp_icd.x86_64.json"
         else
-          printf 'patchright-mcp-cell: WARNING: x86_64 Chromium failed to execute (no Rosetta?), falling back to native\n' >&2
+          printf 'patchright-mcp-cell: WARNING: x86_64 Chromium unavailable (no Rosetta?), using native nixpkgs\n' >&2
         fi
-      fi
-      # Detect real Chromium version from the browser binary so UA + brands match.
-      _CHROME_BIN=$(find "''${PLAYWRIGHT_BROWSERS_PATH:-/dev/null}" -name 'chrome' -type f 2>/dev/null | tail -1)
-      _CHROME_FULL_VER="141.0.0.0"
-      if [ -n "$_CHROME_BIN" ] && [ -x "$_CHROME_BIN" ]; then
-        _CHROME_FULL_VER=$("$_CHROME_BIN" --version 2>/dev/null | grep -oP '\d+\.\d+\.\d+\.\d+' || echo "141.0.0.0")
-      fi
-      # Re-detect from the override binary when set (the actual executable may
-      # be a different version than the bundled patchright-browsers chrome).
+      fi''}
+      # Detect real Chromium version from the binary we will actually launch.
+      _CHROME_FULL_VER="0.0.0.0"
       if [ -n "$_EXEC_PATH_OVERRIDE" ] && [ -x "$_EXEC_PATH_OVERRIDE" ]; then
         _CHROME_FULL_VER=$("$_EXEC_PATH_OVERRIDE" --version 2>/dev/null | grep -oP '\d+\.\d+\.\d+\.\d+' || echo "$_CHROME_FULL_VER")
       fi
@@ -1661,7 +1667,7 @@ SHIMEOF
       [ -s "$_RUNTIME_CONFIG" ] && _STEALTH_BASE="$_RUNTIME_CONFIG"
       if [ -f "$_STEALTH_BASE" ]; then
         ${pkgs.jq}/bin/jq \
-          --arg arch "$_STEALTH_ARCH" \
+          --arg arch "$_CDP_ARCH" \
           --arg plat "$_STEALTH_PLATFORM" \
           --arg ua "$_STEALTH_UA" \
           --arg cmajor "$_CHROME_MAJOR" \
@@ -1697,7 +1703,7 @@ SHIMEOF
 
       # Inject __cellStealth global into init-script preamble so JS spoofs
       # read arch/platform from the same source as CDP userAgentMetadata.
-      _STEALTH_PREAMBLE="window.__cellStealth = { arch: \"$_STEALTH_ARCH\", platform: \"$_STEALTH_PLATFORM\" };"
+      _STEALTH_PREAMBLE="window.__cellStealth = { arch: \"$_CDP_ARCH\", platform: \"$_STEALTH_PLATFORM\" };"
       _STEALTH_INIT=$(mktemp /tmp/pw-stealth-preamble-XXXXXX.js)
       printf '%s\n' "$_STEALTH_PREAMBLE" > "$_STEALTH_INIT"
       if [ -f "$_SHARE/stealth-init.js" ]; then
@@ -1725,7 +1731,7 @@ SHIMEOF
           [ -s "$_RUNTIME_CONFIG" ] && _BASE_CONFIG="$_RUNTIME_CONFIG"
           ${pkgs.jq}/bin/jq -n \
             --arg ua "$_UA" \
-            --arg stealthArch "$_STEALTH_ARCH" \
+            --arg stealthArch "$_CDP_ARCH" \
             --arg cmajor "$_CHROME_MAJOR" \
             --arg cfull "$_CHROME_FULL_VER" \
             --slurpfile fp "$_FP_FILE" \
@@ -1899,6 +1905,8 @@ SHIMEOF
         fi
 
         mkdir -p "$USER_DATA_DIR"
+        # Ensure fontconfig cache is current so Chrome sees all nix-installed fonts.
+        ${pkgs.fontconfig}/bin/fc-cache -f 2>/dev/null || true
         # CELL-62: sweep stale SingletonLock/Cookie/Socket from a prior crash.
         ${chromiumSingletonSweep} "$USER_DATA_DIR"
         mcp-server-patchright --no-sandbox --user-data-dir "$USER_DATA_DIR" --secrets "$SECRETS_FILE" "''${_EXTRA_ARGS[@]}" "$@"
@@ -1923,27 +1931,56 @@ SHIMEOF
   #      instead of launching its own, so xdg-open OAuth flows and MCP browser
   #      automation share one chromium instance + one set of cookies/sessions.
   # Bound to 127.0.0.1 only -- exposing CDP on 0.0.0.0 is a remote-code-execution surface.
+  # Unified Chromium wrapper: single entry point for interactive use, $BROWSER,
+  # xdg-open, and MCP. Selects binary based on DEVCELL_STEALTH_ARCH and
+  # GPU flags based on krunkit detection.
   chromiumWrapper = pkgs.writeShellScriptBin "chromium" ''
     _profile="''${CHROMIUM_PROFILE_PATH:-$HOME/.chrome/''${APP_NAME:-default}}"
     mkdir -p "$_profile"
     # CELL-62: sweep stale SingletonLock/Cookie/Socket left by a crashed
     # peer (this wrapper and patchright-mcp-cell share the same profile dir).
     ${chromiumSingletonSweep} "$_profile"
-    exec ${browsers}/chromium-${patchrightChromiumRevision}/chrome-linux/chrome \
+
+    # Binary selection: always use nixpkgs chromium. Override to x86 only
+    # when DEVCELL_STEALTH_ARCH requests it and Rosetta is available.
+    _STEALTH_ARCH="''${DEVCELL_STEALTH_ARCH:-arm}"
+    _CHROME="${chromiumNative}/bin/chromium"
+    ${lib.optionalString isAarch64 ''
+    if [ "$_STEALTH_ARCH" != "arm" ]; then
+      _X86="${chromiumX86}/bin/chromium"
+      if [ -x "$_X86" ] && timeout 10 "$_X86" --version >/dev/null 2>&1; then
+        _CHROME="$_X86"
+        export VK_ICD_FILENAMES="${mesaX86}/share/vulkan/icd.d/lvp_icd.x86_64.json"
+      else
+        printf 'chromium: WARNING: x86_64 binary unavailable (no Rosetta?), using native nixpkgs\n' >&2
+      fi
+    fi''}
+
+    # GPU flags: krunkit (Venus) gets real GPU, everything else gets software.
+    _GPU_FLAGS="--disable-gpu-compositing --enable-unsafe-swiftshader"
+    if [ -f /sys/class/dmi/id/product_name ] && grep -qi "libkrun" /sys/class/dmi/id/product_name 2>/dev/null; then
+      _vk_venus="${pkgs.mesa}/share/vulkan/icd.d/virtio_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json"
+      if [ -f "$_vk_venus" ] && [ "$_STEALTH_ARCH" = "arm" ]; then
+        export VK_ICD_FILENAMES="$_vk_venus"
+        _GPU_FLAGS="--enable-features=Vulkan --use-angle=vulkan"
+      fi
+    fi
+
+    # Strip LD_LIBRARY_PATH: nix wrappers (e.g. claude-code) inject libs
+    # from their own nixpkgs pin which may link a newer glibc than NIX_LD.
+    # The Patchright binary resolves libs via nix-ld (NIX_LD_LIBRARY_PATH).
+    unset LD_LIBRARY_PATH
+
+    exec "$_CHROME" \
       --user-data-dir="$_profile" \
       --remote-debugging-port=9222 \
       --remote-debugging-address=127.0.0.1 \
       --no-sandbox \
       --disable-infobars \
-      --disable-gpu-compositing \
-      --enable-unsafe-swiftshader \
+      $_GPU_FLAGS \
       --disable-dev-shm-usage \
       ${lib.concatStringsSep " " extensionArgs} \
       "$@"
-  '';
-
-  chromiumX86Wrapper = pkgs.writeShellScriptBin "chromium-x86" ''
-    exec "${chromiumX86}/bin/chromium" "$@"
   '';
 
 in {
@@ -1963,20 +2000,28 @@ in {
   };
 
   config = lib.mkIf (cfg.enable && pkgs.stdenv.isLinux) {
+    devcell.s6.services = {
+      speech-dispatcher = ../s6/speech-dispatcher;
+    };
+
     home.packages = [
       patchrightMcp
       patchrightMcpCell
       chromiumWrapper
       pkgs.android-tools  # adb: CDP forwarding to Android Chrome for playwright-android MCP
-      pkgs.corefonts
-      pkgs.noto-fonts-cjk-sans
-      pkgs.noto-fonts-color-emoji
+      pkgs.speechd        # speech-dispatcher: Chrome discovers TTS voices via D-Bus
+      pkgs.espeak-ng      # espeak-ng: synthesis backend for speech-dispatcher
       pkgs.dejavu_fonts
       pkgs.liberation_ttf
       pkgs.roboto
-      pkgs.source-sans
-      pkgs.inter
-    ] ++ lib.optionals isAarch64 [ chromiumX86Wrapper ];
+      pkgs.vista-fonts
+      pkgs.source-code-pro
+      pkgs.gentium-book-basic
+      pkgs.ubuntu-classic
+      pkgs.kacst
+      pkgs.stix-two
+      creepjsFonts
+    ];
 
     home.sessionVariables = {
       # Both launchers use this browser bundle; Patchright adds its automation
