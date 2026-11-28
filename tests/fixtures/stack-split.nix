@@ -31,7 +31,6 @@
     um = ultimate.config.devcell.managedMcp.servers;
     bm = bbb.config.devcell.managedMcp.servers;
     chromium = lib.findFirst (p: p.name == "chromium") null up;
-    browserBundle = builtins.unsafeDiscardStringContext ultimate.config.home.sessionVariables.PLAYWRIGHT_BROWSERS_PATH;
     fluxboxUltimate = ultimate.extendModules {
       modules = [{devcell.modules.desktop.windowManager = "fluxbox";}];
     };
@@ -49,7 +48,7 @@
     assert lib.hasInfix "Kitty" bbb.config.home.file.".icewm/menu".text;
     assert !(lib.hasInfix "Kitty" fluxboxUltimate.config.xsession.windowManager.fluxbox.menu);
     assert lib.hasInfix "Kitty" fluxboxBbb.config.xsession.windowManager.fluxbox.menu;
-    assert lib.hasInfix "exec ${browserBundle}/chromium-" chromium.text;
+    assert lib.hasInfix "/bin/chromium" chromium.text;
     assert !(builtins.elem "Iosevka Term" ultimate.config.fonts.fontconfig.defaultFonts.monospace);
     assert builtins.elem "Iosevka Term" bbb.config.fonts.fontconfig.defaultFonts.monospace;
     assert !(builtins.elem "Cascadia Code NF" ultimate.config.fonts.fontconfig.defaultFonts.monospace);
@@ -70,7 +69,7 @@
   checkLayers = stack: let
     h = configs."devcell-${stack}-aarch64";
     nixCfg = { system = "aarch64-linux"; config.allowUnfree = true; };
-    image = import ../packages/image.nix {
+    image = import ../../packages/image.nix {
       pkgs = import flake.inputs.nixpkgs nixCfg;
       pkgsUnstable = import flake.inputs.nixpkgs-unstable nixCfg;
       pkgsEdge = import flake.inputs.nixpkgs-edge nixCfg;
