@@ -5,11 +5,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1793965548,
-        "narHash": "sha256-PN3QalGnhT570CQZsYl5ru6WCcaQAvwIsqTwxZRDqrM=",
+        "lastModified": 1795850496,
+        "narHash": "sha256-iPNazWtZx8wAeyCFRWK8+Vgc/fIcn4qbfJ0EYAiSMMc=",
         "owner": "devcell-sh",
         "repo": "devcell",
-        "rev": "e9f0ca298177a1df10c83c4dc3386a9a4b7cada3",
+        "rev": "c11928eb973afe5c3285535d151d1e14da8a1a70",
         "type": "github"
       },
       "original": {
