@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract tag message
+        id: tag
+        run: |
+          # First line of the annotated tag message is the title;
+          # the rest (after the blank line) is the release notes body.
+          title=$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")
+          body=$(git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME")
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+          # Body is multi-line: use a delimiter
+          {
+            echo "body<<TAGEOF"
+            echo "$body"
+            echo "TAGEOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --draft \
+            --title "${{ steps.tag.outputs.title }}" \
+            --notes "${{ steps.tag.outputs.body }}"
