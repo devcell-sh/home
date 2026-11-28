@@ -1,3 +1,5 @@
+[![Tests](https://github.com/devcell-sh/home/actions/workflows/test.yml/badge.svg)](https://github.com/devcell-sh/home/actions/workflows/test.yml)
+
 # community-home
 
 Reproducible, AI-augmented developer environments as a Nix flake. Pick a stack, get every runtime, service, and AI coding tool you need: pinned, composable, running inside a container.
